@@ -18,6 +18,7 @@ import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.Point;
 
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(
         name = "users",
         indexes = {

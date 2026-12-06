@@ -192,9 +192,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("SELECT u.profileImageUrl FROM User u WHERE u.externalUserId = :externalUserId")
     String findProfileImageUrlByExternalUserId(@Param("externalUserId") String externalUserId);
 
-    @Modifying
-    @Query("UPDATE User u SET u.candy = u.candy - :amount WHERE u.id = :userId AND u.candy >= :amount")
-    int decreaseCandy(@Param("userId") Long userId, @Param("amount") int amount);
+
 
     @Query("SELECT COUNT(u) FROM User u")
     Long countUsers();

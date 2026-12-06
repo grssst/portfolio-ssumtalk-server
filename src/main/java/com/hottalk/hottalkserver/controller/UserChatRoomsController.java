@@ -68,18 +68,14 @@ public class UserChatRoomsController {
                 return ResponseEntity.badRequest().body("캔디가 부족합니다.");
             }
 
-
-            userService.decreaseUserCandy(myId, 3);
-
-
-
-
             // 채팅방 개설 로직
             userChatRoomsService.createChatRooms(sendMessageDTO, token);
             return ResponseEntity.ok("채팅방이 개설 되었습니다.");
 
-
-
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return ResponseEntity.status(403).build();
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body("채팅방 또는 잔액을 확인해 주세요.");
         } catch (Exception e) {
             e.printStackTrace();
             return ResponseEntity.status(500).body("채팅방 개설 중 오류가 발생했습니다.");
@@ -108,18 +104,14 @@ public class UserChatRoomsController {
                 return ResponseEntity.badRequest().body("캔디가 부족합니다.");
             }
 
-
-            userService.decreaseUserCandy(myId, 3);
-
-
-
-
             // 채팅방 개설 로직
-            userChatRoomsService.createChatRoomsMeeting(sendMessageDTO, token);
+            userChatRoomsService.createChatRoomsMeeting(sendMessageDTO, token, false);
             return ResponseEntity.ok("채팅방이 개설 되었습니다.");
 
-
-
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return ResponseEntity.status(403).build();
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body("채팅방 또는 잔액을 확인해 주세요.");
         } catch (Exception e) {
             e.printStackTrace();
             return ResponseEntity.status(500).body("채팅방 개설 중 오류가 발생했습니다.");
@@ -134,11 +126,13 @@ public class UserChatRoomsController {
             System.out.println("작동함1");
 
             // 채팅방 개설 로직
-            userChatRoomsService.createChatRoomsMeeting(sendMessageDTO, token);
+            userChatRoomsService.createChatRoomsMeeting(sendMessageDTO, token, true);
             return ResponseEntity.ok("채팅방이 개설 되었습니다.");
 
-
-
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return ResponseEntity.status(403).build();
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body("채팅방 또는 잔액을 확인해 주세요.");
         } catch (Exception e) {
             e.printStackTrace();
             return ResponseEntity.status(500).body("채팅방 개설 중 오류가 발생했습니다.");
@@ -181,8 +175,9 @@ public class UserChatRoomsController {
             response.put("chatting", chatting);
 
             return ResponseEntity.ok(response); // chatting과 lastTimestamp를 함께 반환
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return ResponseEntity.status(403).build();
         } catch (Exception e) {
-            e.printStackTrace();
             return ResponseEntity.status(500).body("채팅 데이터를 가져오는 중 오류가 발생했습니다.");
         }
     }
@@ -198,8 +193,9 @@ public class UserChatRoomsController {
 
             Map<String, Object> response = userChatRoomsService.getMeetingChatting(token, roomId, lastTimestamp, refresh);
             return ResponseEntity.ok(response);
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return ResponseEntity.status(403).build();
         } catch (Exception e) {
-            e.printStackTrace();
             return ResponseEntity.status(500).body("채팅 데이터를 가져오는 중 오류가 발생했습니다.");
         }
     }

@@ -233,9 +233,9 @@ public class MeetingController {
 
     @PostMapping("/extendMeeting")
     public ResponseEntity<String> extendMeeting(@RequestParam Long meetingId,
-                                                @RequestParam int months) {
+                                                @RequestParam int months, java.security.Principal principal) {
 
-        return meetingService.extendMeeting(meetingId, months);
+        return meetingService.extendMeeting(meetingId, months, principal.getName());
     }
 
     @PostMapping("/register-periodic")

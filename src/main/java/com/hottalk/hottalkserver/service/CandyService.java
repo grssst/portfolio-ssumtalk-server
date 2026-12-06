@@ -35,13 +35,13 @@ import java.time.ZoneId;
 
 @Service
 public class CandyService {
-    @PersistenceContext
-    private EntityManager entityManager;
+    private final CandyLedger ledger;
+
     private final PurchaseTransactionAndroidRepository transactionAndroidRepository;
     private final PurchaseTransactionIosRepository transactionIosRepository;
     private final StoreOrderRepository orders;
     private final UserRepository userRepository;
-    private final BalanceHistoryRepository balanceHistoryRepository;
+
     private final GooglePlayAuthService googlePlayAuthService;
     private final FcmService fcmService;
     private final String SANDBOX_URL = "https://sandbox.itunes.apple.com/verifyReceipt";
@@ -62,7 +62,7 @@ public class CandyService {
 
     public CandyService(PurchaseTransactionAndroidRepository transactionAndroidRepository,
                         UserRepository userRepository,
-                        BalanceHistoryRepository balanceHistoryRepository,
+                        CandyLedger ledger,
                         GooglePlayAuthService googlePlayAuthService,
                         PurchaseTransactionIosRepository transactionIos,
                         FcmService fcmService, StoreOrderRepository orders, PlatformTransactionManager manager
@@ -71,7 +71,7 @@ public class CandyService {
         this.manager = manager;
         this.transactionAndroidRepository = transactionAndroidRepository;
         this.userRepository = userRepository;
-        this.balanceHistoryRepository = balanceHistoryRepository;
+        this.ledger = ledger;
         this.googlePlayAuthService = googlePlayAuthService;
         this.transactionIosRepository = transactionIos;
         this.fcmService = fcmService;
@@ -92,26 +92,6 @@ public class CandyService {
         return tx;
     }
 
-    private User lockUser(String externalId) {
-        User user = userRepository.findByExternalUserId(externalId).orElseThrow();
-        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
-        return user;
-    }
-
-    private void changeBalance(User user, Long transaction, int amount, String type) {
-        int before = user.getCandy();
-        user.setCandy(Math.addExact(before, amount));
-        BalanceHistory history = new BalanceHistory();
-        history.setUserId(user.getId());
-        history.setExternalUserId(user.getExternalUserId());
-        history.setChangeType(type);
-        history.setAmount(amount);
-        history.setBalanceBefore(before);
-        history.setBalanceAfter(user.getCandy());
-        history.setRelatedTransactionId(transaction);
-        balanceHistoryRepository.save(history);
-    }
-
     // 스토어에 회원의 로그인 식별자를 그대로 보내지 않고 앱 전용 UUID로 대조
     public String accountToken(String externalId) {
         String value = applicationId + ":" + externalId;
@@ -119,8 +99,8 @@ public class CandyService {
     }
 
     private boolean matchesAccount(String externalId, String storeAccount) {
-        // 계정 정보가 없는 기존 영수증은 저장된 거래 소유자와 중복 지급 여부로 확인
-        return storeAccount.isBlank() || accountToken(externalId).equalsIgnoreCase(storeAccount);
+        // 구매자를 확인할 수 없는 과거 거래는 자동 지급하지 않는다.
+        return !storeAccount.isBlank() && accountToken(externalId).equalsIgnoreCase(storeAccount);
     }
 
     public PurchaseVerifyResponseAndroidDTO verifyAndCompletePurchaseAndroid(PurchaseVerifyRequestAndroidDTO request) {
@@ -144,10 +124,10 @@ public class CandyService {
         int state = result.path("purchaseState").asInt(-1);
         int amount = getCandyAmount(request.getProductId());
         return paymentTransaction().execute(status -> {
-            User user = lockUser(request.getExternalUserId());
+            User user = ledger.lock(request.getExternalUserId());
             boolean success = false;
             if (!order.isBlank() && amount > 0 && result.path("quantity").asInt(1) == 1
-                    && matchesAccount(user.getExternalUserId(), result.path("obfuscatedExternalAccountId").asText(""))) {
+                    && (state == 1 || matchesAccount(user.getExternalUserId(), result.path("obfuscatedExternalAccountId").asText("")))) {
                 // 주문 번호는 구글이 검증한 값만 사용
                 var guard = orders.acquire("android:" + order);
                 if (state == 1) guard.cancel();
@@ -169,7 +149,7 @@ public class CandyService {
                     tx.setVerified(true);
                     tx.setConsumed(true);
                     transactionAndroidRepository.saveAndFlush(tx);
-                    changeBalance(user, tx.getId(), amount, "purchase");
+                    ledger.change(user, tx.getId(), amount, "purchase");
                     success = true;
                 } else if (tx != null && user.getId().equals(tx.getUserId())
                         && request.getProductId().equals(tx.getProductId())
@@ -178,7 +158,7 @@ public class CandyService {
                         tx.setPurchaseState(1);
                         // 잔액 부족 시 회수를 보류하고 다음 검증에서 다시 확인
                         if (user.getCandy() >= amount) {
-                            changeBalance(user, tx.getId(), -amount, "refund");
+                            ledger.change(user, tx.getId(), -amount, "refund");
                             tx.setConsumed(false);
                         }
                     }
@@ -206,7 +186,7 @@ public class CandyService {
         if (code != 0) notifyFailedPayment(userRepository.findByExternalUserId(externalId).orElseThrow().getId());
         JsonNode verified = result.path("receipt");
         return paymentTransaction().execute(status -> {
-            User user = lockUser(externalId);
+            User user = ledger.lock(externalId);
             boolean success = false;
             if (code == 0 && applicationId.equals(verified.path("bundle_id").asText())) {
                 for (JsonNode item : verified.path("in_app")) {
@@ -252,7 +232,7 @@ public class CandyService {
         tx.setVerified(true);
         tx.setConsumed(true);
         transactionIosRepository.saveAndFlush(tx);
-        changeBalance(user, tx.getId(), amount, "purchase");
+        ledger.change(user, tx.getId(), amount, "purchase");
         return true;
     }
 
@@ -295,7 +275,7 @@ public class CandyService {
         paymentTransaction().executeWithoutResult(status -> orders.acquire("ios:" + id).cancel());
         transactionIosRepository.findByTransactionId(id).ifPresent(tx ->
             paymentTransaction().executeWithoutResult(status -> {
-                User owner = lockUser(tx.getExternalUserId());
+                User owner = ledger.lock(tx.getExternalUserId());
                 PurchaseTransactionIos current = transactionIosRepository.findByTransactionId(id).orElseThrow();
                 recoverIos(owner, current);
             }));
@@ -306,7 +286,7 @@ public class CandyService {
         tx.setStatus(1);
         int amount = getCandyAmount(tx.getProductId());
         if (amount > 0 && owner.getCandy() >= amount) {
-            changeBalance(owner, tx.getId(), -amount, "refund");
+            ledger.change(owner, tx.getId(), -amount, "refund");
             tx.setConsumed(false);
         }
     }

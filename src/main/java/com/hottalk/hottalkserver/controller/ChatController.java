@@ -37,6 +37,7 @@ import static org.apache.catalina.manager.StatusTransformer.formatTime;
 @Controller
 @RequestMapping("/api/chat")
 public class ChatController {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.ChatAccess access;
 
     @Autowired
     private ChatService chatService;
@@ -55,6 +56,7 @@ public class ChatController {
 
     @PostMapping(value = "/uploadImage", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, String>> uploadImage(
+            java.security.Principal principal,
             @RequestParam("file") MultipartFile file,
             @RequestParam("roomId") String roomId,
             @RequestParam("senderId") String senderId,
@@ -63,6 +65,11 @@ public class ChatController {
             @RequestParam(value = "senderProfileImageUrl", required = false) String senderProfileImageUrl
             // 필요 시 추가 파라미터 (예: senderNickname, senderProfileImageUrl)도 함께 받을 수 있음
     ) {
+        var actor = access.require(principal.getName(), roomId);
+        senderId = actor.getId().toString();
+        recipientId = access.recipient(actor, roomId);
+        myNickname = actor.getNickname();
+        senderProfileImageUrl = actor.getProfileImageUrl();
         try {
             // S3Uploader를 이용하여 채팅 이미지 업로드 (예: roomId별 폴더)
             String imageUrl = s3Uploader.uploadChattingImage(file, roomId);
@@ -99,8 +106,6 @@ public class ChatController {
 
             // DynamoDB에 메시지 저장
             chatService.saveMessage(message);
-            System.out.println(message.getType());
-            System.out.println("저장된 이미지 메시지 roomId: " + roomId);
 
             // WebSocket 브로드캐스팅
             String destination;
@@ -140,9 +145,14 @@ public class ChatController {
     }
 
     @MessageMapping("/postMessage")
-    public void realtimeChat(@Payload RealtimeChatDTO message) throws Exception {
+    public void realtimeChat(@Payload RealtimeChatDTO message, java.security.Principal principal) throws Exception {
+        var actor = access.require(principal.getName(), message.getRoomId());
+        message.setSenderId(actor.getId().toString());
+        message.setRecipientId(access.recipient(actor, message.getRoomId()));
+        message.setSenderNickname(actor.getNickname());
+        message.setMyNickname(actor.getNickname());
+        message.setSenderProfileImageUrl(actor.getProfileImageUrl());
         try {
-            System.out.println("메시지: " + message.getMessageContent());
 
             // 모임 채팅인 경우 effectiveRoomId 계산 후 메시지 객체에 설정
             if (message.getRoomId().startsWith("meeting_")) {
@@ -155,7 +165,6 @@ public class ChatController {
 
             // DynamoDB에 메시지 저장 (추가 필드도 포함해서 저장)
             chatService.saveMessage(message);
-            System.out.println("roomId:" + message.getRoomId());
 
             // 브로드캐스트를 위해 effectiveRoomId 사용
             String destination;
@@ -171,28 +180,31 @@ public class ChatController {
                 fcmService.sendToSqs(message);
             }
         } catch (Exception e) {
-            System.err.println("DynamoDB 저장 중 오류 발생: " + e.getMessage());
-            e.printStackTrace();
+            org.slf4j.LoggerFactory.getLogger(ChatController.class).warn("채팅 처리 실패 ({})", e.getClass().getSimpleName());
+            throw new IllegalStateException("채팅을 처리하지 못했습니다.");
         }
     }
 
     @MessageMapping("/postMessage/meeting")
-    public void realtimeChatMeeting(@Payload RealtimeChatDTO message) throws Exception {
+    public void realtimeChatMeeting(@Payload RealtimeChatDTO message, java.security.Principal principal) throws Exception {
+        var actor = access.require(principal.getName(), message.getRoomId());
+        message.setSenderId(actor.getId().toString());
+        message.setRecipientId(access.recipient(actor, message.getRoomId()));
+        message.setSenderNickname(actor.getNickname());
+        message.setMyNickname(actor.getNickname());
+        message.setSenderProfileImageUrl(actor.getProfileImageUrl());
         try {
-            System.out.println("🔹 메시지 수신: " + message.getMessageContent());
 
             if (message.getRoomId().startsWith("meeting_")) {
                 String[] parts = message.getRoomId().split("_");
                 if (parts.length >= 2) {
                     String effectiveRoomId = parts[0] + "_" + parts[1]; // "meeting_XX"
                     message.setEffectiveRoomId(effectiveRoomId);
-                    System.out.println("✅ 설정된 effectiveRoomId: " + effectiveRoomId);
                 }
             }
 
             // DynamoDB에 메시지 저장
             chatService.saveMessage(message);
-            System.out.println("roomId: " + message.getRoomId());
 
             // sender의 닉네임, 프로필 이미지 추가
             //User senderUser = userRepository.findById(Long.valueOf(message.getSenderId()))
@@ -206,7 +218,6 @@ public class ChatController {
                     "/topic/chatroom/" + message.getEffectiveRoomId() :
                     "/topic/chatroom/" + message.getRoomId();
 
-            System.out.println("🛜 WebSocket 전송 경로: " + destination);
             messagingTemplate.convertAndSend(destination, message);
 
 
@@ -221,7 +232,6 @@ public class ChatController {
                 pushDto.setRecipientId(String.format("meeting_%d", meetingId)); // == roomId
 
                 fcmService.sendToSqsMeeting(pushDto);
-                System.out.println("SQS 알림 전송 to " + pushDto.getRecipientId());
             } else {
                 // 1:1 채팅은 기존 로직 유지 (user 토큰 기반이면 별도 메서드 써도 됨)
                 fcmService.sendToSqsMeeting(message);

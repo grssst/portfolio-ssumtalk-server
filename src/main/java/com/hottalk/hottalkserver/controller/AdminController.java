@@ -26,6 +26,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.CandyLedger ledger;
 
     @Autowired
     private AdminService adminService;
@@ -55,7 +56,7 @@ public class AdminController {
         String password = loginData.get("password");
 
         if (adminService.authenticate(username, password)) {
-            adminService.updateLastLogin(username);
+
             return ResponseEntity.ok(Map.of("success", true, "message", "Login successful"));
         } else {
             return ResponseEntity.status(401).body(Map.of("success", false, "message", "Invalid credentials"));
@@ -85,18 +86,14 @@ public class AdminController {
     }
 
     @PostMapping("/verify-otp")
-    public ResponseEntity<?> verifyOtp(@RequestParam int otpCode) {
-        // 현재 secretKey와 시간 기반으로 예상되는 OTP 값을 계산
-        //int expectedOtp = gAuth.getTotpPassword(secretKey);
-        //System.out.println("입력받은 OTP: " + otpCode);
-        //System.out.println("예상 OTP: " + expectedOtp);
-
-        boolean result = gAuth.authorize(secretKey, otpCode);
-        System.out.println("인증 결과: " + result);
-
-        if (result) {
-            // 로그인 과정에서 관리자의 고유 ID를 사용하여 토큰 생성 (예: "admin"으로 고정하거나, 실제 admin ID를 사용)
-            String adminId = "admin";  // 실제 관리자의 ID를 여기에 할당
+    public ResponseEntity<?> verifyOtp(@RequestBody Map<String, String> input) {
+        String adminId = input.get("username");
+        String password = input.get("password");
+        String code = input.getOrDefault("otpCode", "");
+        if (adminId != null && password != null && code != null && code.matches("[0-9]{6}")
+                && adminService.authenticate(adminId, password)
+                && gAuth.authorize(secretKey, Integer.parseInt(code))) {
+            adminService.updateLastLogin(adminId);
             String jwtToken = JwtUtil.generateAdminToken(adminId);
 
             // 예시: JWT 생성 시 role 클레임을 "admin"으로 설정하도록 구현되어 있다고 가정
@@ -427,30 +424,7 @@ public class AdminController {
             }
 
 
-            Optional<User> userOptional = userRepository.findById(userId);
-            if (userOptional.isEmpty()) {
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Collections.singletonMap("message", "해당 유저를 찾을 수 없습니다."));
-            }
-
-            User userEntity = userOptional.get();
-
-            // 캔디 값이 null이면 0으로 초기화 후 추가
-            int currentCandy = userEntity.getCandy() != null ? userEntity.getCandy() : 0;
-            userEntity.setCandy(currentCandy + amount);
-
-            userRepository.save(userEntity);
-
-            // BalanceHistoryAndroid 기록
-            BalanceHistory history = new BalanceHistory();
-            history.setUserId(userEntity.getId());
-            history.setChangeType("adminAdd");
-            history.setAmount(amount);
-            history.setBalanceBefore(currentCandy);
-            history.setBalanceAfter(currentCandy + amount);
-            history.setExternalUserId(userEntity.getExternalUserId());
-            balanceHistoryRepository.save(history);
-
+            ledger.adjust(userId, amount, "adminAdd");
             return ResponseEntity.ok(Collections.singletonMap("message", "캔디가 정상적으로 추가되었습니다."));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -485,34 +459,7 @@ public class AdminController {
                         .body(Collections.singletonMap("message", "유효하지 않은 amount 형식입니다."));
             }
 
-            Optional<User> userOptional = userRepository.findById(userId);
-            if (userOptional.isEmpty()) {
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Collections.singletonMap("message", "해당 유저를 찾을 수 없습니다."));
-            }
-
-            User userEntity = userOptional.get();
-
-            // 현재 캔디 값 (null이면 0으로 설정)
-            int currentCandy = userEntity.getCandy() != null ? userEntity.getCandy() : 0;
-
-            // 차감 후 음수가 될 경우 0으로 설정
-            int newCandy = Math.max(0, currentCandy - amount);
-
-            // 캔디 업데이트
-            userEntity.setCandy(newCandy);
-            userRepository.save(userEntity);
-
-            // BalanceHistoryAndroid 기록
-            BalanceHistory history = new BalanceHistory();
-            history.setUserId(userEntity.getId());
-            history.setChangeType("AdminRemove"); // 차감이므로 "deduction" 사용
-            history.setAmount(-amount); // 차감된 금액을 음수로 저장
-            history.setBalanceBefore(currentCandy);
-            history.setBalanceAfter(newCandy);
-            history.setExternalUserId(userEntity.getExternalUserId());
-            balanceHistoryRepository.save(history);
-
+            int newCandy = ledger.adjust(userId, amount, "AdminRemove");
             return ResponseEntity.ok(Collections.singletonMap("message", "캔디가 정상적으로 차감되었습니다. 현재 캔디: " + newCandy));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -547,41 +494,7 @@ public class AdminController {
                         .body(Collections.singletonMap("message", "유효하지 않은 amount 형식입니다."));
             }
 
-            Optional<User> userOptional = userRepository.findById(userId);
-            if (userOptional.isEmpty()) {
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Collections.singletonMap("message", "해당 유저를 찾을 수 없습니다."));
-            }
-
-            User userEntity = userOptional.get();
-            int currentCandy = userEntity.getCandy() != null ? userEntity.getCandy() : 0;
-            // 캔디 업데이트
-            userEntity.setCandy(amount);
-            userRepository.save(userEntity);
-
-            // 현재 캔디 값 (null이면 0으로 설정)
-            int changedCandy=0;
-
-            if(currentCandy > amount) {
-                changedCandy = -(currentCandy-amount);
-            } else if(currentCandy < amount) {
-                changedCandy = amount-currentCandy;
-            } else if (currentCandy == amount) {
-                changedCandy = currentCandy;
-            }
-
-            // BalanceHistoryAndroid 기록
-            BalanceHistory history = new BalanceHistory();
-            history.setUserId(userEntity.getId());
-            history.setChangeType("AdminSet"); // 차감이므로 "deduction" 사용
-
-            history.setAmount(changedCandy); // 차감된 금액을 음수로 저장
-
-            history.setBalanceBefore(currentCandy);
-            history.setBalanceAfter(amount);
-            history.setExternalUserId(userEntity.getExternalUserId());
-            balanceHistoryRepository.save(history);
-
+            ledger.adjust(userId, amount, "AdminSet");
             return ResponseEntity.ok(Collections.singletonMap("message", "캔디가 정상적으로 변경되었습니다. 현재 캔디: " + amount));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

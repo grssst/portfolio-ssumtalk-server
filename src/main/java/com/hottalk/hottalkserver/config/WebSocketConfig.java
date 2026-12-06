@@ -1,6 +1,6 @@
 package com.hottalk.hottalkserver.config;
 
-import com.hottalk.hottalkserver.util.RoomIdHandshakeInterceptor;
+import com.hottalk.hottalkserver.util.ChatFrames;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
@@ -10,7 +10,17 @@ import org.springframework.web.socket.config.annotation.*;
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Autowired
-    private RoomIdHandshakeInterceptor handshakeInterceptor;
+    private ChatFrames frames;
+
+    @Override
+    public void configureClientInboundChannel(org.springframework.messaging.simp.config.ChannelRegistration channel) {
+        channel.interceptors(frames);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(org.springframework.messaging.simp.config.ChannelRegistration channel) {
+        channel.interceptors(frames.outbound());
+    }
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
@@ -24,7 +34,6 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         // 웹소켓 엔드포인트 등록
         registry.addEndpoint("/ws")
-                .addInterceptors(handshakeInterceptor) // HandshakeInterceptor 등록
                 .setAllowedOriginPatterns("*")
                 .withSockJS();
     }

@@ -33,3 +33,11 @@ chat-redis 프로필을 켜면 서버 간 전달을 사용한다. ChatSocketTest
 ## 외부 설정
 
 Google Play API는 Application Default Credentials를 사용한다. 로컬에서는 저장소 밖의 인증 파일을 GOOGLE_APPLICATION_CREDENTIALS로 지정한다. 이미지 CDN은 app.cdn-url에 마지막 슬래시 없이 설정한다. 앱과 같은 CDN 주소를 사용한다. 공개본의 인증 필터와 경로별 권한은 전체 서비스 실행 전에 별도 검증이 필요하다.
+
+## 변경된 연동 규약
+
+- 관리자 토큰 발급은 POST /api/admin/verify-otp 본문에 username, password, otpCode를 함께 보낸다. OTP는 앞자리 0을 보존하는 문자열이다. 관리자 앱은 공개 대상에서 제외했다.
+- 새 사용자 토큰은 24시간, 관리자 토큰은 1시간 유효하다. 기존 장기 토큰은 이 변경만으로 폐기되지 않는다. 재배포 시 서명 키를 교체하고 다시 로그인한다.
+- STOMP CONNECT의 Authorization 헤더에 Bearer 토큰을 보낸다. 기존 앱과 호환되지 않으므로 서버와 앱을 함께 갱신한다. 토큰이 만료되면 다시 로그인해야 한다.
+- 계정 식별자가 없는 영수증은 자동 지급하지 않는다. 과거 거래의 소유권과 지급 이력은 별도 대조가 필요하다.
+- GitHub Actions에서 push와 pull request마다 전용 MySQL·Redis를 띄워 portfolioTest를 실행하도록 구성했다. 실제 운영 DB나 클라우드 계정은 사용하지 않는다.

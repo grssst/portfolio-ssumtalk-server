@@ -27,12 +27,71 @@ import static org.mockito.Mockito.*;
     "spring.jpa.hibernate.ddl-auto=update", "ios.shared-secret=test", "spring.config.name=isolated-test"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import(CandyService.class)
+@Import({CandyService.class, CandyLedger.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class IosPurchaseMysqlTest {
     @MockBean GooglePlayAuthService google;
     @MockBean FcmService fcm;
     @Autowired CandyService service;
+    @Autowired CandyLedger ledger;
+
+    @Test
+    void refundAndSpendingNeverOverdraw() throws Exception {
+        var buyer = buyer(10);
+        String key = buyer.getExternalUserId();
+        Long id = users.findByExternalUserId(key).orElseThrow().getId();
+        var receipt = order().put("obfuscatedExternalAccountId", service.accountToken(key));
+        assertTrue(service.applyAndroid(buyer, receipt).isSuccess());
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var refund = pool.submit(() -> {
+                start.await();
+                service.cancelAndroid(receipt.get("orderId").asText(), buyer.getPurchaseToken());
+                return true;
+            });
+            var spend = pool.submit(() -> {
+                start.await();
+                try {
+                    ledger.adjust(id, 20, "AdminRemove");
+                    return true;
+                } catch (IllegalArgumentException insufficient) {
+                    return false;
+                }
+            });
+            refund.get();
+            boolean spent = spend.get();
+            assertEquals(spent ? 20 : 10, users.findById(id).orElseThrow().getCandy());
+            ledger.adjust(id, 30, "adminAdd");
+            service.retryRefunds();
+            service.retryRefunds();
+            assertEquals(spent ? 20 : 40, users.findById(id).orElseThrow().getCandy());
+        }
+    }
+
+    @Test
+    void missingOwnerCannotClaim() {
+        var buyer = buyer(0);
+        assertFalse(service.applyAndroid(buyer, order()).isSuccess());
+        assertEquals(0, users.findByExternalUserId(buyer.getExternalUserId()).orElseThrow().getCandy());
+    }
+
+    @Test
+    void concurrentCreditAndDebitKeepBothChanges() throws Exception {
+        var buyer = buyer(50);
+        String key = buyer.getExternalUserId();
+        Long id = users.findByExternalUserId(key).orElseThrow().getId();
+        var receipt = order().put("obfuscatedExternalAccountId", service.accountToken(key));
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var credit = pool.submit(() -> { start.await(); return service.applyAndroid(buyer, receipt).isSuccess(); });
+            var debit = pool.submit(() -> { start.await(); return ledger.adjust(id, 10, "AdminRemove"); });
+            assertTrue(credit.get());
+            debit.get();
+        }
+        assertEquals(70, users.findById(id).orElseThrow().getCandy());
+        assertThrows(IllegalArgumentException.class, () -> ledger.adjust(id, 71, "AdminRemove"));
+        assertEquals(70, users.findById(id).orElseThrow().getCandy());
+    }
     @Autowired UserRepository users;
     @Autowired PurchaseTransactionIosRepository purchases;
     @Autowired BalanceHistoryRepository history;
@@ -68,7 +127,7 @@ class IosPurchaseMysqlTest {
     @Test
     void cancellationBeforePaymentBlocksLateApproval() {
         var buyer = buyer(0);
-        var order = order();
+        var order = order().put("obfuscatedExternalAccountId", service.accountToken(buyer.getExternalUserId()));
         service.cancelAndroid(order.get("orderId").asText(), buyer.getPurchaseToken());
         assertFalse(service.applyAndroid(buyer, order).isSuccess());
         assertEquals(0, users.findByExternalUserId(buyer.getExternalUserId()).orElseThrow().getCandy());
@@ -79,7 +138,7 @@ class IosPurchaseMysqlTest {
         var first = buyer(0);
         var second = buyer(0);
         second.setPurchaseToken(first.getPurchaseToken());
-        var order = order();
+        var order = order().put("obfuscatedExternalAccountId", service.accountToken(first.getExternalUserId()));
         try (var pool = Executors.newFixedThreadPool(2)) {
             var a = pool.submit(() -> service.applyAndroid(first, order).isSuccess());
             var b = pool.submit(() -> service.applyAndroid(second, order).isSuccess());
@@ -92,7 +151,7 @@ class IosPurchaseMysqlTest {
     @Test
     void repeatedPaymentAndRefundChangeBalanceOnce() {
         var buyer = buyer(10);
-        var order = order();
+        var order = order().put("obfuscatedExternalAccountId", service.accountToken(buyer.getExternalUserId()));
         assertEquals(40, service.applyAndroid(buyer, order).getUpdatedCandy());
         assertEquals(40, service.applyAndroid(buyer, order).getUpdatedCandy());
         order.put("purchaseState", 1);
@@ -104,7 +163,7 @@ class IosPurchaseMysqlTest {
     @Test
     void failedCreditRollsBackOrderAndAllowsRetry() {
         var buyer = buyer(Integer.MAX_VALUE);
-        var order = order();
+        var order = order().put("obfuscatedExternalAccountId", service.accountToken(buyer.getExternalUserId()));
         assertThrows(ArithmeticException.class, () -> service.applyAndroid(buyer, order));
         assertNull(android.findByOrderId(order.get("orderId").asText()));
         User user = users.findByExternalUserId(buyer.getExternalUserId()).orElseThrow();
@@ -116,7 +175,7 @@ class IosPurchaseMysqlTest {
     @Test
     void insufficientBalanceDefersRecoveryUntilRechecked() {
         var buyer = buyer(0);
-        var order = order();
+        var order = order().put("obfuscatedExternalAccountId", service.accountToken(buyer.getExternalUserId()));
         service.applyAndroid(buyer, order);
         User user = users.findByExternalUserId(buyer.getExternalUserId()).orElseThrow();
         user.setCandy(5);
@@ -139,7 +198,7 @@ class IosPurchaseMysqlTest {
               {"transaction_id":"%s-a","product_id":"com.grsst.myhottalk.candy_30"},
               {"transaction_id":"%s-b","product_id":"com.grsst.myhottalk.candy_100"}
             ]}}
-            """.formatted(id, id);
+            """.formatted(id, id).replace("\"transaction_id\"", "\"app_account_token\":\"" + service.accountToken(id) + "\",\"transaction_id\"");
         String refund = receipt.replace("candy_30\"", "candy_30\",\"cancellation_date_ms\":\"1\"");
         try (var jwt = mockStatic(JwtUtil.class);
              var http = mockConstruction(RestTemplate.class, (client, context) ->
@@ -158,7 +217,7 @@ class IosPurchaseMysqlTest {
         try (var pool = Executors.newFixedThreadPool(10)) {
             List<Future<?>> requests = new ArrayList<>();
             for (int i = 0; i < 100; i++) {
-                requests.add(pool.submit(() -> assertTrue(service.applyAndroid(buyer, order()).isSuccess())));
+                requests.add(pool.submit(() -> assertTrue(service.applyAndroid(buyer, order().put("obfuscatedExternalAccountId", service.accountToken(buyer.getExternalUserId()))).isSuccess())));
             }
             for (var request : requests) request.get(60, TimeUnit.SECONDS);
         }
@@ -174,9 +233,9 @@ class IosPurchaseMysqlTest {
         long before = history.count();
         String receipt = """
             {"status":0,"receipt":{"bundle_id":"com.grsst.MyHotTalk","in_app":[
-              {"transaction_id":"%s","product_id":"com.grsst.myhottalk.candy_30"}
+              {"app_account_token":"%s","transaction_id":"%s","product_id":"com.grsst.myhottalk.candy_30"}
             ]}}
-            """.formatted(id);
+            """.formatted(service.accountToken(id), id);
 
         // 외부 인증과 애플 응답만 고정하고 요청마다 별도 트랜잭션으로 지급 처리
         try (var pool = Executors.newFixedThreadPool(10)) {

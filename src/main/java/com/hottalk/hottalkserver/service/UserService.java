@@ -420,40 +420,6 @@ public class UserService {
     }
 
     @Transactional
-    public boolean decreaseUserCandy(Long userId, int amount) {
-        // 1. 유저 조회 및 현재 캔디 잔액 확인
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found with id: " + userId));
-        int balanceBefore = user.getCandy();
-
-        // 캔디가 부족한 경우 추가 처리 (예외 발생, false 리턴 등)
-        if (balanceBefore < amount) {
-            return false;
-        }
-
-        // 2. 캔디 차감 처리 (update 쿼리 실행)
-        int updatedRows = userRepository.decreaseCandy(userId, amount);
-        if (updatedRows > 0) {
-            int balanceAfter = balanceBefore - amount;
-
-            // 3. balance_history 테이블에 사용 내역 기록 생성
-            BalanceHistory history = new BalanceHistory();
-            history.setUserId(userId);
-            // changeType은 'send_message' 혹은 '쪽지 전송' 등으로 구분할 수 있습니다.
-            history.setChangeType("send_message");
-            // 사용 내역은 음수로 기록 (예: -3)
-            history.setAmount(-amount);
-            history.setBalanceBefore(balanceBefore);
-            history.setBalanceAfter(balanceAfter);
-            // 관련 거래가 없으므로 relatedTransactionId는 null로 둡니다.
-            balanceHistoryRepository.save(history);
-
-            return true;
-        }
-        return false;
-    }
-
-    @Transactional
     public DeleteUserResultDTO deleteUser(String externalUserId, String UUID) {
         String uuid = null;
 

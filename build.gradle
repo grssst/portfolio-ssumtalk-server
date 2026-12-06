@@ -101,6 +101,7 @@ tasks.register('portfolioTest', Test) {
 		includeTestsMatching '*.LocationLoadTest'
         includeTestsMatching '*.FilteredLocationTest'
         includeTestsMatching '*.PaymentIsolationTest'
+        includeTestsMatching '*.AccessPolicyTest'
 	}
 	outputs.upToDateWhen { false }
 }

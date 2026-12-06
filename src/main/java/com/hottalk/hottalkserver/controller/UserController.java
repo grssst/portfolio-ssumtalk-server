@@ -33,6 +33,8 @@ import java.time.Instant;
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.AppleIdentity appleIdentity;
+    @Value("${store.application-id:com.grsst.MyHotTalk}") private String appleAudience;
 
     private final UserService userService;
     private final S3Uploader s3Uploader;
@@ -89,7 +91,15 @@ public class UserController {
             String provider = (String) payload.get("provider");
             String externalUserId = (String) payload.get("user");
             String token = (String) payload.get("token");
-            String email = (String) payload.get("email");
+            String email;
+            try {
+                if (!"apple".equals(provider)) return ResponseEntity.status(401).build();
+                var identity = appleIdentity.verify(token, appleAudience);
+                if (!identity.getSubject().equals(externalUserId)) return ResponseEntity.status(401).build();
+                email = identity.getClaim("email").asString();
+            } catch (Exception invalid) {
+                return ResponseEntity.status(401).build();
+            }
 
             Map<String, String> fullNameMap = (Map<String, String>) payload.get("fullName");
             String fullName = fullNameMap != null ? fullNameMap.get("givenName") + " " + fullNameMap.get("familyName") : null;
@@ -140,7 +150,6 @@ public class UserController {
             // externalUserId로 사용자 조회 (여기서 사용자 정보가 없으면 예외를 던질 수 있습니다)
             Optional<User> optionalUser = userRepository.findByExternalUserId(externalUserId);
             if (optionalUser.isEmpty()) {
-                System.out.println("⚠️ 로그인 시간 업데이트 실패: 유저가 존재하지 않음 (" + externalUserId + ")");
                 return ResponseEntity.ok("없는 유저이므로 로그인 시간 업데이트 하지 않음"); // 예외 던지지 않고, 그냥 리턴
             }
             User user = optionalUser.get();
@@ -255,7 +264,6 @@ public class UserController {
 
             logDynamoDbClient.putItem(putItemRequest);
 
-            System.out.println("DynamoDB에 로그인 로그 저장 완료: " + externalUserId + " - " + ip + " - " + dateTime + " - " + dateTime);
         } catch (Exception e) {
             System.err.println("DynamoDB 저장 중 오류 발생: " + e.getMessage());
         }
@@ -282,9 +290,6 @@ public class UserController {
                                              @RequestParam(value = "isProfileChanged2", required = false) boolean isProfileChanged2,
                                              @RequestParam(value = "isProfileChanged3", required = false) boolean isProfileChanged3) {
         try {
-            System.out.println("Received profileImageUrl: " + profileImageUrl); // 디버깅 로그
-            System.out.println("Received profileImageUrl2: " + profileImageUrl2); // 디버깅 로그
-            System.out.println("Received profileImageUrl3: " + profileImageUrl3); // 디버깅 로그
 
             System.out.println("이미지1 변경여부:"+isProfileChanged1+", 이미지2 변경여부:"+isProfileChanged2+", 이미지3 변경여부:"+isProfileChanged3);
             // 프로필 데이터 파싱
@@ -398,7 +403,6 @@ public class UserController {
             if (userInfo == null || !userInfo.containsKey("id") || !userInfo.containsKey("email")) {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid user info from Google.");
             }
-            System.out.println("유저 정보:" + userInfo);
             // Step 4: 필요한 정보 추출
             String provider = "google";
             String externalUserId = (String) userInfo.get("id");
@@ -666,7 +670,6 @@ public class UserController {
             //System.out.println("익스터널유저아이디:" + externalUserId);
             // JWT 토큰을 검증하고 externalUserId 추출
             String myExternalUserId = JwtUtil.validateToken(jwtToken);
-            System.out.println("Before extraction: " + externalUserId);
 
             if (externalUserId != null && externalUserId.startsWith("userId-")) {
                 String extractedId = externalUserId.replaceFirst("userId-", ""); // "21" 추출

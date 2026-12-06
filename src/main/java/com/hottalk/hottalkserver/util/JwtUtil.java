@@ -22,7 +22,7 @@ public class JwtUtil {
     public void init() {
         SECRET_KEY = secretKey; // `static` 변수에 값 할당
     }
-    private static final long EXPIRATION_TIME = 3153600000000L;  // 1일 (밀리초 단위)
+    private static final long EXPIRATION_TIME = 86400000L;  // 1일 (밀리초 단위)
 
     public static String generateToken(String userId) {
         return JWT.create()
@@ -49,7 +49,7 @@ public class JwtUtil {
 
     public static String generateAdminToken(String adminId) {
         long nowMillis = System.currentTimeMillis();
-        long expMillis = nowMillis + 106000000; // 1시간 유효
+        long expMillis = nowMillis + 3600000L; // 1시간 유효
         Date exp = new Date(expMillis);
         return Jwts.builder()
                 .setSubject(adminId)

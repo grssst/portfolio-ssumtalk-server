@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 
 @Service
 public class PostService {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.CandyLedger ledger;
 
     @Autowired
     private PostRepository postRepository;
@@ -41,12 +42,11 @@ public class PostService {
     @Autowired
     private S3Uploader s3Uploader;
 
-    @Transactional
+    @Transactional(rollbackFor = IOException.class)
     public void savePost(Post post, MultipartFile image) throws IOException {
         // 게시글을 작성한 User의 위치 정보를 가져옴
 
-        User user = userRepository.findByExternalUserId(post.getExternalUserId())
-                .orElseThrow(() -> new RuntimeException("User not found with externalUserId: " + post.getExternalUserId()));
+        User user = ledger.lock(post.getExternalUserId());
 
             post.setLocation(user.getLocation());
             post.setAge(user.getAge());
@@ -72,20 +72,7 @@ public class PostService {
 
 
                 // balance_history 테이블에 적립 내역 기록 생성
-                BalanceHistory history = new BalanceHistory();
-                history.setUserId(user.getId());
-                // changeType은 'send_message' 혹은 '쪽지 전송' 등으로 구분할 수 있습니다.
-                history.setChangeType("write_reward");
-                // 사용 내역은 음수로 기록 (예: -3)
-                history.setAmount(+3);
-                history.setBalanceBefore(user.getCandy());
-                history.setBalanceAfter(user.getCandy() + 3);
-                // 관련 거래가 없으므로 relatedTransactionId는 null로 둡니다.
-                balanceHistoryRepository.save(history);
-
-
-
-                user.setCandy(user.getCandy() + 3);
+                ledger.change(user, null, 3, "write_reward");
             }
 
             // 업데이트된 정보를 저장 (트랜잭션 내에서 커밋)

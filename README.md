@@ -44,6 +44,10 @@ flowchart LR
 
 [결제 처리](src/main/java/com/hottalk/hottalkserver/service/CandyService.java) · [격리 수준 비교](src/test/java/com/hottalk/hottalkserver/service/PaymentIsolationTest.java) · [지급·환불 테스트](src/test/java/com/hottalk/hottalkserver/service/IosPurchaseMysqlTest.java)
 
+**결제와 차감이 동시에 들어오면 어떻게 될까?**
+
+결제만 잠그면 게시글 보상이나 관리자 차감이 먼저 읽은 잔액을 다시 저장할 수 있습니다. [CandyLedger](src/main/java/com/hottalk/hottalkserver/service/CandyLedger.java)에서 회원 행을 잠그고 잔액과 거래 이력을 한 트랜잭션에 기록하도록 모았습니다. MySQL에서 잔액 50개에 충전 30개와 차감 10개를 동시에 요청해 최종 70개를 확인했습니다. 구매자 식별자가 없거나 일치하지 않으면 자동 지급을 거부합니다. 기존 거래의 환불은 저장된 주문과 구매 토큰을 대조합니다.
+
 ### 2. 다른 서버의 채팅방 구독자에게 어떻게 전달할까?
 
 내장 STOMP 브로커는 서버마다 구독 목록이 다릅니다. 대화 원본은 DynamoDB에 남으므로 서버 간 실시간 전달에는 Redis Pub/Sub을 추가했습니다.
@@ -64,6 +68,10 @@ flowchart LR
 
 [서버 간 전달](src/main/java/com/hottalk/hottalkserver/service/ChatDelivery.java) · [WebSocket 테스트](src/test/java/com/hottalk/hottalkserver/service/ChatSocketTest.java)
 
+**구독한 뒤 방에서 나가면 어떻게 될까?**
+
+[ChatAccess](src/main/java/com/hottalk/hottalkserver/service/ChatAccess.java)에서 개인방 참여 기록과 모임 회원 여부를 확인합니다. [ChatFrames](src/main/java/com/hottalk/hottalkserver/util/ChatFrames.java)는 연결 토큰으로 발신자를 식별하고 구독 및 전달 권한을 검사합니다. 참여 기록을 제거한 뒤 같은 세션에 메시지가 전달되지 않는지 검사했습니다. 수신자마다 DB를 조회하므로 대규모 방에서는 조회 비용을 측정해야 합니다. 기존 100건 전달 실험은 브로커 전파만 분리한 테스트입니다.
+
 ### 3. 공간 인덱스를 추가해도 밀집 지역 검색이 느렸던 이유
 
 운영 당시에는 30km 기준의 사각형에서 후보를 찾고 구면 거리순으로 정렬했습니다. 결과가 100명 미만이면 80km씩 넓혀 최대 510km 기준까지 조회했습니다.
@@ -81,7 +89,13 @@ flowchart LR
 
 [검색 쿼리](src/main/java/com/hottalk/hottalkserver/repository/UserRepository.java) · [조건별 비교](src/test/java/com/hottalk/hottalkserver/service/FilteredLocationTest.java) · [인덱스 SQL](sql/user-location.sql)
 
+## 인증과 테스트 범위
+
+관리자 API는 관리자 역할을 요구합니다. 토큰 발급에는 비밀번호와 OTP가 함께 필요합니다. Apple 로그인은 공개 키 서명, 발급자, 앱 식별자, 만료와 사용자 일치를 확인합니다. [권한 테스트](src/test/java/com/hottalk/hottalkserver/service/AccessPolicyTest.java)는 모의 요청과 테스트 키를 사용합니다. 실기기, 실제 결제 및 외부 인증 제공자까지 연결한 검증은 남아 있습니다.
+
 ## 로컬 검증
+
+로컬에서 서버 22건과 앱 4건이 통과했습니다. 서버 테스트에는 충전·차감 경합, 환불과 차감 경합, 중복 회수 방지, 관리자 접근 거부, 구독 후 참여 권한 상실을 포함했습니다. [자동 검증 설정](.github/workflows/regression.yml)은 서버 테스트를 실행합니다.
 
 JDK 21과 Docker Compose를 준비합니다. 기존에 같은 포트에서 테스트 컨테이너가 실행 중이면 첫 명령을 생략합니다.
 
@@ -90,4 +104,4 @@ docker compose -f compose.portfolio.yml up -d --wait
 .\gradlew.bat portfolioTest
 ```
 
-macOS와 Linux에서는 `./gradlew portfolioTest`를 실행합니다. 테스트는 전용 로컬 DB에 데이터를 생성합니다. 운영용 설정, 인증 파일, 실제 회원 데이터는 공개본에서 제외했습니다. 전체 앱 실행에는 별도 인프라와 인증 설정이 필요합니다.
+macOS와 Linux에서는 `bash gradlew portfolioTest`를 실행합니다. 테스트는 전용 로컬 DB에 데이터를 생성합니다. 운영용 설정, 인증 파일, 실제 회원 데이터는 공개본에서 제외했습니다. 전체 앱 실행에는 별도 인프라와 인증 설정이 필요합니다.

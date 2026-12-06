@@ -32,6 +32,7 @@ import java.util.stream.Collectors;
 
 @Service
 public class MeetingService {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.CandyLedger ledger;
     private final MeetingRepository meetingRepository;
     private final BlockedUserRepository blockedUserRepository;
     private final BoardRepository boardRepository;
@@ -295,7 +296,8 @@ public class MeetingService {
     }
 
     @Transactional
-    public ResponseEntity<String> extendMeeting(Long meetingId, int months) {
+    public ResponseEntity<String> extendMeeting(Long meetingId, int months, String subject) {
+        User owner = ledger.lock(subject);
         Meeting meeting = meetingRepository.findById(meetingId)
                 .orElseThrow(() -> new IllegalArgumentException("해당 모임이 존재하지 않습니다."));
 
@@ -316,27 +318,13 @@ public class MeetingService {
         }
 
         // 모임 대표(소유자) 정보 조회 (meeting의 externalUserId 기준)
-        User owner = userRepository.findByExternalUserId(meeting.getExternalUserId())
-                .orElseThrow(() -> new IllegalArgumentException("모임 대표 사용자 정보를 찾을 수 없습니다."));
+        if (!subject.equals(meeting.getExternalUserId())) return ResponseEntity.status(403).build();
 
         // 캔디 잔액 확인 및 차감
         if (owner.getCandy() < cost) {
             return ResponseEntity.badRequest().body("캔디가 부족합니다.");
         }
-        int balanceBefore = owner.getCandy();
-        owner.setCandy(balanceBefore - cost);
-        userRepository.save(owner);
-
-        // 캔디 사용 내역 기록 (BalanceHistory 엔티티 이용)
-        BalanceHistory balanceHistory = new BalanceHistory();
-        balanceHistory.setUserId(owner.getId());
-        balanceHistory.setExternalUserId(owner.getExternalUserId());
-        balanceHistory.setAmount(-cost);  // 사용하므로 음수 값
-        balanceHistory.setBalanceBefore(balanceBefore);
-        balanceHistory.setBalanceAfter(owner.getCandy());
-        balanceHistory.setChangeType("EXTEND_MEETING");
-        balanceHistory.setCreateAt(LocalDateTime.now(ZoneId.of("Asia/Seoul"))); // 현재 시간 설정
-        balanceHistoryRepository.save(balanceHistory);
+        ledger.change(owner, null, -cost, "EXTEND_MEETING");
 
         // 모임 유지 기간 연장 (subscriptionEndDate에 months개월 추가)
         meeting.setSubscriptionEndDate(meeting.getSubscriptionEndDate().plusMonths(months));

@@ -39,6 +39,8 @@ import java.util.regex.Pattern;
 import com.hottalk.hottalkserver.service.ChatDelivery;
 @Service
 public class UserChatRoomsService {
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.CandyLedger ledger;
+    @org.springframework.beans.factory.annotation.Autowired private com.hottalk.hottalkserver.service.ChatAccess access;
 
     @Value("${dynamodb.tableName}")
     private String tableName;
@@ -97,12 +99,9 @@ public class UserChatRoomsService {
         Long recipientId = sendMessageDTO.getRecipientId();
 
         // roomId 생성
+        ledger.change(ledger.lock(myId), null, -3, "send_message");
         String roomId = generateRoomId(myId, recipientId);
 
-        System.out.println("메시지 내용: " + messageContent);
-        System.out.println("나의 ID: " + myId);
-        System.out.println("상대방 ID: " + recipientId);
-        System.out.println("채팅방 ID: " + roomId);
 
         if (userChatRoomsRepository.existsByUserIdAndRoomId(myId, roomId)) {
             System.out.println("채팅방이 이미 존재합니다.");
@@ -148,7 +147,7 @@ public class UserChatRoomsService {
     }
 
     @Transactional
-    public void createChatRoomsMeeting(SendMessageDTO sendMessageDTO, String token) {
+    public void createChatRoomsMeeting(SendMessageDTO sendMessageDTO, String token, boolean creator) {
         System.out.println("작동함");
         // JWT 토큰에서 externalUserId 추출
         String externalUserId = JwtUtil.validateToken(token.replace("Bearer ", ""));
@@ -161,12 +160,16 @@ public class UserChatRoomsService {
         User user = myUser.get();
 
         // roomId 생성
+        if (meetingParticipantsRepository.findByMeetingIdAndUser_ExternalUserId(recipientId, externalUserId).isEmpty())
+            throw ChatAccess.denied();
+        if (creator) {
+            if (!externalUserId.equals(meetingRepository.findById(recipientId).orElseThrow().getExternalUserId()))
+                throw ChatAccess.denied();
+        } else {
+            ledger.change(ledger.lock(myId), null, -3, "send_message");
+        }
         String roomId = generateRoomIdMeeting(recipientId, myId);
 
-        System.out.println("메시지 내용: " + messageContent);
-        System.out.println("나의 ID: " + myId);
-        System.out.println("상대방 ID: " + recipientId);
-        System.out.println("채팅방 ID: " + roomId);
 
         boolean isExistingChatRoom = userChatRoomsRepository.existsByUserIdAndRoomId(myId, roomId);
 
@@ -289,9 +292,8 @@ public class UserChatRoomsService {
 
             dynamoDbClient.putItem(putItemRequest);
 
-            System.out.println("DynamoDB에 메시지가 저장되었습니다: " + messageContent);
         } catch (Exception e) {
-            System.err.println("DynamoDB 저장 중 오류 발생: " + e.getMessage());
+            throw new IllegalStateException("첫 메시지를 저장하지 못했습니다.", e);
         }
     }
 
@@ -418,7 +420,6 @@ public class UserChatRoomsService {
                     try {
                         meetingIdFromRoom = Long.valueOf(parts[1]);
                     } catch (Exception e) {
-                        System.out.println("Invalid meeting room format: " + roomId);
                         continue;
                     }
                     User senderUser = userRepository.findById(myId)
@@ -448,7 +449,6 @@ public class UserChatRoomsService {
                     chatRoomDTOs.add(chatRoomDTO);
                 }
                 else {
-                    System.out.println("Invalid data for roomId or otherUser, skipping entry.");
                 }
             }
         }
@@ -520,7 +520,7 @@ public class UserChatRoomsService {
 
     public List<ChattingDTO> getChatting(String token, String roomId, String lastTimestamp, boolean refresh) {
         String externalUserId = JwtUtil.validateToken(token.replace("Bearer ", ""));
-        User myProfile = getUserProfile(externalUserId);
+        User myProfile = access.require(externalUserId, roomId);
         Long myId = myProfile.getId();
         String myNickname = myProfile.getNickname();
 
@@ -533,7 +533,6 @@ public class UserChatRoomsService {
             }
         }
 
-        System.out.println(roomId);
         // DynamoDB에서 메시지 가져오기 - effectiveRoomId를 사용
         Map<String, Object> result = getAllMessages(effectiveRoomId, lastTimestamp, refresh);
         List<Map<String, AttributeValue>> messages = (List<Map<String, AttributeValue>>) result.get("messages");
@@ -575,7 +574,7 @@ public class UserChatRoomsService {
 
     public Map<String, Object> getMeetingChatting(String token, String roomId, String lastTimestamp, boolean refresh) {
         String externalUserId = JwtUtil.validateToken(token.replace("Bearer ", ""));
-        User myProfile = getUserProfile(externalUserId);
+        User myProfile = access.require(externalUserId, roomId);
         Long myId = myProfile.getId();
         String myNickname = myProfile.getNickname();
 
@@ -674,8 +673,7 @@ public class UserChatRoomsService {
 
     public Map<String, Object> getAllMessages(String roomId, String lastTimestamp, boolean refresh) {
         try {
-            System.out.println("▶ getAllMessages 호출: roomId=" + roomId +
-                    ", lastTimestamp=" + lastTimestamp + ", refresh=" + refresh);
+
 
             // 1) 파티션 키 셋업
             String keyConditionExpression;
@@ -912,7 +910,6 @@ public class UserChatRoomsService {
                 }
             } while (true);
             s3Uploader.deleteChattingImage(roomId);
-            System.out.println("DynamoDB에서 roomId " + roomId + "의 모든 레코드가 삭제되었습니다.");
         } catch (Exception e) {
             System.err.println("DynamoDB 삭제 중 오류 발생: " + e.getMessage());
         }
@@ -921,7 +918,6 @@ public class UserChatRoomsService {
     @Transactional
     public void removeMeetingRoomAndDynamoRecord(String roomId) {
         // 신고된 채팅방인지 확인
-        System.out.println("신고된지 확인할 룸아이디" + roomId);
         Optional<Report> latestReport = reportRepository.findTopByRoomIdOrderByReportedAtDesc(roomId);
         if (latestReport.isPresent()) {
             Report report = latestReport.get();
@@ -1002,7 +998,6 @@ public class UserChatRoomsService {
                 }
             } while (true);
             s3Uploader.deleteChattingImage(roomId);
-            System.out.println("DynamoDB에서 roomId " + roomId + "의 모든 레코드가 삭제되었습니다.");
         } catch (Exception e) {
             System.err.println("DynamoDB 삭제 중 오류 발생: " + e.getMessage());
         }
